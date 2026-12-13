@@ -2,46 +2,60 @@ rules_version = '2';
 service cloud.firestore {
   match /databases/{db}/documents {
 
+    function signedIn() {
+      return request.auth != null;
+    }
+
     function isMember(fid) {
-      return request.auth != null &&
+      return signedIn() &&
         exists(/databases/$(db)/documents/families/$(fid)/members/$(request.auth.uid));
+    }
+
+    // En una casa solo se puede tocar present.{uid propio}.
+    function onlyOwnPresence() {
+      let before = resource.data.get('present', {});
+      let after = request.resource.data.get('present', {});
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(['present']) &&
+        after.diff(before).affectedKeys().hasOnly([request.auth.uid]);
     }
 
     // Qué familia tiene cada usuario (solo lo ve él)
     match /users/{uid} {
-      allow read, write: if request.auth != null && request.auth.uid == uid;
+      allow read, write: if signedIn() && request.auth.uid == uid;
     }
 
     // Invitaciones de un solo uso, con código largo e inadivinable (sin listado)
     match /invites/{code} {
-      allow get: if request.auth != null;
+      allow get: if signedIn();
       allow create: if isMember(request.resource.data.familyId);
-      allow delete: if request.auth != null;
+      allow delete: if signedIn();
     }
 
     match /families/{fid} {
       allow read: if isMember(fid);
-      allow create: if request.auth != null && request.resource.data.owner == request.auth.uid;
+      allow create: if signedIn() && request.resource.data.owner == request.auth.uid;
       allow update, delete: if isMember(fid) && resource.data.owner == request.auth.uid;
 
+      // Una cuenta = una persona. Cada usuario crea/edita su propia ficha.
       match /members/{uid} {
         allow read: if isMember(fid);
-        allow create: if request.auth != null && request.auth.uid == uid && (
+        allow create: if signedIn() && request.auth.uid == uid && (
           // el creador se añade al crear la familia (mismo batch)
           getAfter(/databases/$(db)/documents/families/$(fid)).data.owner == uid
           // o entra con una invitación válida de esa familia
           || (exists(/databases/$(db)/documents/invites/$(request.resource.data.code))
               && get(/databases/$(db)/documents/invites/$(request.resource.data.code)).data.familyId == fid)
         );
-        allow delete: if isMember(fid) && (
-          request.auth.uid == uid ||
-          get(/databases/$(db)/documents/families/$(fid)).data.owner == request.auth.uid
-        );
+        allow update: if signedIn() && request.auth.uid == uid;
+        allow delete: if isMember(fid) && request.auth.uid == uid;
       }
 
-      match /houses/{id} { allow read, write: if isMember(fid); }
-      match /people/{id} { allow read, write: if isMember(fid); }
+      match /houses/{hid} {
+        allow read: if isMember(fid);
+        allow create: if isMember(fid) && request.resource.data.present == {};
+        allow delete: if isMember(fid);
+        allow update: if isMember(fid) && onlyOwnPresence();
+      }
     }
   }
 }
-
